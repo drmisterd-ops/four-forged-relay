@@ -1,0 +1,6 @@
+services:
+  - type: web
+    name: four-forged-relay
+    runtime: docker
+    plan: free
+    autoDeployTrigger: off
