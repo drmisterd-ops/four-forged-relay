@@ -1,9 +1,21 @@
 extends SceneTree
-# One opaque room key, one host, up to three guests. No match state or disk storage.
+# One short-lived room code, one host, up to three guests. No match state or disk storage.
 var listener=TCPServer.new()
 var peers={}
 var rooms={}
 var rng=Crypto.new()
+var failures=[]
+var retired={}
+func allocate_code():
+	var now=Time.get_ticks_msec()
+	for k in retired.keys():
+		if retired[k]<=now: retired.erase(k)
+	var n=rng.generate_random_bytes(4).decode_u32(0)%9000
+	for i in range(9000):
+		var candidate=str(1000+(n+i)%9000)
+		if not rooms.has(candidate) and not retired.has(candidate): return candidate
+	return ""
+
 func _initialize():
 	var hosted=OS.get_environment("PORT")
 	var port=int(hosted) if hosted.is_valid_int() else 8791
@@ -21,18 +33,28 @@ func close_peer(s):
 	room.erase(p.id)
 	if p.id==0:
 		rooms.erase(p.key)
+		if p.key.length()==4: retired[p.key]=Time.get_ticks_msec()+600000
 		for guest in room.values(): close_peer(guest)
 	elif room.has(0):
 		room[0].send_text("left:"+str(p.id))
 func register(s,text):
 	var key=""
 	var id=0
-	if text=="FF3:host":
+	if text=="FF4:host":
+		key=allocate_code()
+		if key.is_empty(): close_peer(s); return
+		rooms[key]={}
+	elif text=="FF3:host":
 		key=rng.generate_random_bytes(16).hex_encode()
 		rooms[key]={}
-	elif text.begins_with("FF3:join:"):
+	elif text.begins_with("FF3:join:") or text.begins_with("FF4:join:"):
 		key=text.substr(9)
-		if not rooms.has(key) or rooms[key].size()>=4:
+		var now=Time.get_ticks_msec()
+		while not failures.is_empty() and failures[0]<now-30000: failures.pop_front()
+		var short_code=text.begins_with("FF4:")
+		if short_code and failures.size()>=20: close_peer(s); return
+		if key.length()!=(4 if short_code else 32) or not rooms.has(key) or rooms[key].size()>=4:
+			if short_code: failures.append(now)
 			close_peer(s); return
 		id=1
 		while rooms[key].has(id): id+=1
